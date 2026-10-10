@@ -19,10 +19,10 @@ import ch.qos.logback.core.Context;
 import ch.qos.logback.core.joran.action.ActionUtil;
 import ch.qos.logback.core.joran.action.ActionUtil.Scope;
 import ch.qos.logback.core.model.Model;
-import ch.qos.logback.core.model.ModelUtil;
 import ch.qos.logback.core.model.processor.ModelHandlerBase;
 import ch.qos.logback.core.model.processor.ModelHandlerException;
 import ch.qos.logback.core.model.processor.ModelInterpretationContext;
+import ch.qos.logback.core.model.util.PropertyModelHandlerHelper;
 import ch.qos.logback.core.util.OptionHelper;
 import org.noear.solon.Solon;
 
@@ -45,7 +45,7 @@ public class SolonPropertyModelHandler extends ModelHandlerBase {
         if (OptionHelper.isNullOrEmpty(propertyModel.getName()) || OptionHelper.isNullOrEmpty(source)) {
             addError("The \"name\" and \"source\" attributes of <solonProperty> must be set");
         }
-        ModelUtil.setProperty(intercon, propertyModel.getName(), getValue(source, defaultValue), scope);
+        PropertyModelHandlerHelper.setProperty(intercon, propertyModel.getName(), getValue(source, defaultValue), scope);
     }
 
     private String getValue(String source, String defaultValue) {

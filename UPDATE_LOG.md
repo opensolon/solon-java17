@@ -1,3 +1,9 @@
+
+
+### 4.2.0
+
+* jackson3 升为 3.2.3
+
 ### 4.1.1
 
 * 添加 sce-solon-cloud-plugin 华为云cse模块

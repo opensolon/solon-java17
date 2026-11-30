@@ -4,6 +4,10 @@
 
 * jackson3 升为 3.2.3
 * okhttp5 升为 5.5.0
+* logback.jakarta 升为 1.6.8
+* jetty.jakarta 升为 12.1.15
+* tomcat.jakarta 升为 11.0.29
+* undertow.jakarta 升为 2.3.27.Final
 
 ### 4.1.1
 

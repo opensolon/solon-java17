@@ -35,7 +35,6 @@ import org.noear.solon.cloud.extend.cse.impl.CseConfig;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import javax.net.ssl.HttpsURLConnection;
 import java.io.*;
 import java.net.HttpURLConnection;
 import java.net.URL;
@@ -85,8 +84,6 @@ public class CseSdkClient {
         ServiceCenterAddressManager addressManager = new ServiceCenterAddressManager(
                 config.getProjectId(),
                 Collections.singletonList(registryAddress),
-                "", // vhost
-                getLocalIp(),
                 eventBus
         );
 
@@ -102,8 +99,6 @@ public class CseSdkClient {
         String kieAddress = buildAddress(config.getConfigServer());
         this.kieAddressManager = new KieAddressManager(
                 Collections.singletonList(kieAddress),
-                config.getProjectId(),
-                "",
                 eventBus
         );
 
@@ -222,17 +217,6 @@ public class CseSdkClient {
 
         log.info("CSE auth enabled, iamEndpoint={}", iamEndpoint);
         return new IamTokenAuthProvider(config, ak, sk, iamEndpoint);
-    }
-
-    /**
-     * 获取本机 IP
-     */
-    private static String getLocalIp() {
-        try {
-            return java.net.InetAddress.getLocalHost().getHostAddress();
-        } catch (Exception e) {
-            return "127.0.0.1";
-        }
     }
 
     // ==================== IAM Token 认证提供者 ====================

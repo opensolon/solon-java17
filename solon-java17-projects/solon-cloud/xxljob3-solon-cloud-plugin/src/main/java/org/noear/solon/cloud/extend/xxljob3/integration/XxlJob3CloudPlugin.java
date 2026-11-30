@@ -60,7 +60,7 @@ public class XxlJob3CloudPlugin implements Plugin {
             //支持${xxx}配置
             String name = Solon.cfg().getByTmpl(Utils.valueOr(anno.value(), anno.name()));
             //提示：不支持CloudJob拦截器
-            XxlJobExecutor.registryJobHandler(name, bw.raw());
+            XxlJobExecutor.getInstance().registryJobHandler(name, bw.raw());
         });
 
         //注册构建器和提取器

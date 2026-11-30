@@ -35,7 +35,7 @@ public class CloudJobServiceImpl implements CloudJobService {
     public boolean register(String name, String cron7x, String description, CloudJobHandler handler) {
         JobHolder jobHolder = new JobHolder(name, cron7x, description, handler);
 
-        XxlJobExecutor.registryJobHandler(name, new IJobHandlerImpl(jobHolder));
+        XxlJobExecutor.getInstance().registryJobHandler(name, new IJobHandlerImpl(jobHolder));
 
         TagsMDC.tag0("CloudJob");
         log.info("CloudJob: Handler registered name:{}, class:{}", name, handler.getClass().getName());
@@ -45,6 +45,6 @@ public class CloudJobServiceImpl implements CloudJobService {
 
     @Override
     public boolean isRegistered(String name) {
-        return XxlJobExecutor.loadJobHandler(name) != null;
+        return XxlJobExecutor.getInstance().loadJobHandler(name) != null;
     }
 }

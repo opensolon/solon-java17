@@ -2,6 +2,8 @@
 
 ### 4.2.0
 
+* java-chassis 升为 2.9.5
+* xxl-job3 升为 3.5.0
 * jackson3 升为 3.2.3
 * okhttp5 升为 5.5.0
 * logback.jakarta 升为 1.6.8

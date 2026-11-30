@@ -24,7 +24,7 @@
         <dependency>
             <groupId>com.xuxueli</groupId>
             <artifactId>xxl-job-core</artifactId>
-            <version>3.4.0</version>
+            <version>${xxl-job3.verson}</version>
         </dependency>
     </dependencies>
 </project>

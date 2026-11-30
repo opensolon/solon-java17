@@ -35,7 +35,7 @@ class XxlJob3Extractor implements BeanExtractor<XxlJob> {
         if (name.trim().length() == 0) {
             throw new IllegalStateException("xxl-job method-jobhandler name invalid, for[" + bw.clz() + "#" + method.getName() + "] .");
         }
-        if (XxlJobExecutor.loadJobHandler(name) != null) {
+        if (XxlJobExecutor.getInstance().loadJobHandler(name) != null) {
             throw new IllegalStateException("xxl-job jobhandler[" + name + "] naming conflicts.");
         }
 
@@ -64,6 +64,6 @@ class XxlJob3Extractor implements BeanExtractor<XxlJob> {
         }
 
         //提示：不支持CloudJob拦截器
-        XxlJobExecutor.registryJobHandler(name, new MethodJobHandler(bw.raw(), method, initMethod, destroyMethod));
+        XxlJobExecutor.getInstance().registryJobHandler(name, new MethodJobHandler(bw.raw(), method, initMethod, destroyMethod));
     }
 }

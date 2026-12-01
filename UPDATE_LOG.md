@@ -2,6 +2,7 @@
 
 ### 4.2.0
 
+* 新增 cse3-solon-cloud-plugin 插件
 * java-chassis 升为 2.9.5
 * xxl-job3 升为 3.5.0
 * jackson3 升为 3.2.3

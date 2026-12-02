@@ -2,10 +2,9 @@
 
 ### 4.2.0
 
-* 新增 cse3-solon-cloud-plugin 插件
 * java-chassis 升为 2.9.5
 * xxl-job3 升为 3.5.0
-* jackson3 升为 3.2.3
+* jackson3 升为 3.3.0
 * okhttp5 升为 5.5.0
 * logback.jakarta 升为 1.6.8
 * jetty.jakarta 升为 12.1.15
@@ -14,7 +13,7 @@
 
 ### 4.1.1
 
-* 添加 sce-solon-cloud-plugin 华为云cse模块
+* 新增 cse3-solon-cloud-plugin 插件（华为云cse模块）
 
 ### v4.0.5
 

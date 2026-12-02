@@ -15,6 +15,7 @@
  */
 package org.noear.solon.net.http.impl.okhttp;
 
+import okhttp3.Call;
 import okhttp3.MediaType;
 import okhttp3.Response;
 import org.noear.solon.core.util.MultiMap;
@@ -40,13 +41,20 @@ import java.util.Map;
 public class OkHttpResponse implements HttpResponse {
     private final OkHttpUtils utils;
     private final Response response;
-    private MultiMap<String> cookies;
+    /** 产生该响应的请求（用于中止；可能为 null） */
+    private final Call call;
+    private volatile MultiMap<String> cookies;
     private final int statusCode;
     private final String statusMessage;
 
-    public OkHttpResponse(OkHttpUtils utils, int statusCode, Response response) {
+    /**
+     * @param call 产生该响应的请求（每个响应只中止自己的请求，同一工具实例发出的多个请求互不影响）
+     * @since 4.2
+     */
+    public OkHttpResponse(OkHttpUtils utils, int statusCode, Response response, Call call) {
         this.utils = utils;
         this.response = response;
+        this.call = call;
         this.statusCode = statusCode;
         this.statusMessage = response.message();
     }
@@ -58,6 +66,10 @@ public class OkHttpResponse implements HttpResponse {
             List<String> kvAry = headers("Set-Cookie");
             for (String kvStr : kvAry) {
                 int eqIdx = kvStr.indexOf("=");
+                // 防御：如果 Set-Cookie 值中不含 '='，跳过该 cookie 避免异常
+                if (eqIdx < 0) {
+                    continue;
+                }
                 int smIdx = kvStr.indexOf(";", eqIdx);
 
                 String key = kvStr.substring(0, eqIdx);
@@ -171,7 +183,7 @@ public class OkHttpResponse implements HttpResponse {
         return new HttpResponseException(this, response.request().method(), response.request().url().url());
     }
 
-    private Map<String, List<String>> headerMap;
+    private volatile Map<String, List<String>> headerMap;
 
     @Override
     public Map<String, List<String>> headerMap() {
@@ -188,5 +200,19 @@ public class OkHttpResponse implements HttpResponse {
     @Override
     public void close() throws IOException {
         response.close();
+    }
+
+    @Override
+    public void abort() {
+        // Call.cancel 直接关闭 socket（线程安全），阻塞中的读取会立即失败
+        if (call != null) {
+            call.cancel();
+        } else {
+            try {
+                response.close();
+            } catch (Throwable ignored) {
+                //ignore
+            }
+        }
     }
 }

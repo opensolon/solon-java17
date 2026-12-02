@@ -18,22 +18,20 @@ package org.noear.solon.net.http.impl;
 import org.noear.solon.Solon;
 import org.noear.solon.Utils;
 import org.noear.solon.core.serialize.Serializer;
-import org.noear.solon.core.util.KeyValues;
-import org.noear.solon.core.util.MultiMap;
 import org.noear.solon.core.util.RunUtil;
-import org.noear.solon.exception.SolonException;
-import org.noear.solon.net.http.*;
 import org.noear.solon.net.http.textstream.ServerSentEvent;
 import org.noear.solon.net.http.textstream.TextStreamUtil;
 import org.noear.solon.serialization.SerializerNames;
+import org.noear.solon.core.util.KeyValues;
+import org.noear.solon.core.util.MultiMap;
+import org.noear.solon.exception.SolonException;
+import org.noear.solon.net.http.*;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
-import java.io.File;
-import java.io.IOException;
-import java.io.InputStream;
+import java.io.*;
 import java.lang.reflect.Type;
 import java.net.Proxy;
 import java.net.URI;
@@ -41,6 +39,7 @@ import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
+import java.util.function.Function;
 
 /**
  * Http 工具基类
@@ -155,6 +154,9 @@ public abstract class AbstractHttpUtils implements HttpUtils {
         return this;
     }
 
+    /**
+     * 用户代理配置（不设置时使用默认 UA：solon-http/<version>）
+     */
     @Override
     public HttpUtils userAgent(String ua) {
         header("User-Agent", ua);
@@ -460,16 +462,7 @@ public abstract class AbstractHttpUtils implements HttpUtils {
 
     @Override
     public Flux<String> execAsLineStream(String method) {
-        return Mono.fromFuture(execAsync(method))
-                .flatMapMany(resp -> {
-                    if (resp.code() < 400) {
-                        // 直接使用非弃用的 Flux 返回接口
-                        return TextStreamUtil.parseLineStream(resp);
-                    } else {
-                        // 保持原有的错误构造逻辑
-                        return Flux.error(createHttpException(resp));
-                    }
-                });
+        return execAsTextStream(method, TextStreamUtil::parseLineStream);
     }
 
     @Override
@@ -477,28 +470,36 @@ public abstract class AbstractHttpUtils implements HttpUtils {
         this.header("Accept", "text/event-stream");
         this.header("Cache-Control", "no-cache");
 
-        return Mono.fromFuture(execAsync(method))
-                .flatMapMany(resp -> {
-                    if (resp.code() < 400) {
-                        // 直接使用非弃用的 Flux 返回接口
-                        return TextStreamUtil.parseSseStream(resp);
-                    } else {
-                        // 保持原有的错误构造逻辑
-                        return Flux.error(createHttpException(resp));
-                    }
-                });
+        return execAsTextStream(method, TextStreamUtil::parseSseStream);
     }
 
     /**
-     * 提取公共异常构造逻辑（保持原逻辑：尝试读取 body 报错）
+     * 执行请求并解析为文本流
+     * <ul>
+     *   <li>请求在订阅时才发出（不订阅不发；每次订阅各发一次，retry 会重新发请求）。</li>
+     *   <li>响应已到但因取消未被使用时（被丢弃），关闭它以归还连接。</li>
+     *   <li>错误响应关闭后转为 {@link HttpResponseException}。</li>
+     * </ul>
      */
-    private HttpException createHttpException(HttpResponse resp) {
-        String message = RunUtil.callAndTry(resp::bodyAsString);
-        if (Utils.isEmpty(message)) {
-            return new HttpException("Error code: " + resp.code());
-        } else {
-            return new HttpException("Error code: " + resp.code() + ", message: " + message);
-        }
+    private <T> Flux<T> execAsTextStream(String method, Function<HttpResponse, Flux<T>> parser) {
+        return Mono.defer(() -> Mono.fromFuture(execAsync(method)))
+                .doOnDiscard(HttpResponse.class, resp -> RunUtil.runAndTry(resp::close))
+                .flatMapMany(resp -> {
+                    if (resp.code() < 400) {
+                        try {
+                            return parser.apply(resp);
+                        } catch (Throwable e) {
+                            // 解析流没建起来（如取 body 失败），没人会再关闭这个响应
+                            RunUtil.runAndTry(resp::close);
+                            return Flux.error(e);
+                        }
+                    } else {
+                        // 错误响应必须关闭以归还连接，避免连接泄漏
+                        HttpResponseException ex = resp.createError();
+                        RunUtil.runAndTry(resp::close);
+                        return Flux.error(ex);
+                    }
+                });
     }
 
     /**
@@ -507,6 +508,7 @@ public abstract class AbstractHttpUtils implements HttpUtils {
     @Override
     public HttpResponse exec(String method) throws HttpException {
         try {
+            tryInitHeaders();
             return execDo(method, null);
         } catch (Exception e) {
             throw new HttpException(method + " " + _url + ", request failed", e);
@@ -518,6 +520,7 @@ public abstract class AbstractHttpUtils implements HttpUtils {
         CompletableFuture<HttpResponse> future = new CompletableFuture<>();
 
         try {
+            tryInitHeaders();
             execDo(method, future);
         } catch (Exception e) {
             future.completeExceptionally(new HttpException(method + " " + _url + ", request failed", e));
@@ -574,6 +577,13 @@ public abstract class AbstractHttpUtils implements HttpUtils {
         if (_headers == null) {
             _headers = new MultiMap<>();
         }
+
+        //懒补默认 User-Agent（用户显式设置后不覆盖）
+        String userAgent = HttpConfiguration.getUserAgent();
+        if (userAgent != null && _headers.containsKey("User-Agent") == false) {
+            _headers.put("User-Agent", userAgent);
+        }
+
         return _headers;
     }
 

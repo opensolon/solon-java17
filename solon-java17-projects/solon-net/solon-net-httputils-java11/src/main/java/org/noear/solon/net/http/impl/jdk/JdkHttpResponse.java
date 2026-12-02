@@ -19,20 +19,24 @@ import org.noear.solon.Solon;
 import org.noear.solon.Utils;
 import org.noear.solon.core.util.IoUtil;
 import org.noear.solon.core.util.MultiMap;
+import org.noear.solon.core.util.NamedThreadFactory;
 import org.noear.solon.exception.SolonException;
 import org.noear.solon.net.http.HttpResponse;
 import org.noear.solon.net.http.HttpResponseException;
 
+import java.io.BufferedInputStream;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.lang.reflect.Type;
 import java.net.HttpURLConnection;
 import java.nio.charset.Charset;
-import java.util.Collection;
-import java.util.LinkedHashMap;
-import java.util.List;
-import java.util.Map;
+import java.util.*;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.SynchronousQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.zip.GZIPInputStream;
 import java.util.zip.Inflater;
 import java.util.zip.InflaterInputStream;
@@ -49,7 +53,7 @@ public class JdkHttpResponse implements HttpResponse {
     private final int statusCode;
     private final String statusMessage;
     private final MultiMap<String> headers;
-    private MultiMap<String> cookies;
+    private volatile MultiMap<String> cookies;
     private final InputStream body;
 
     public JdkHttpResponse(JdkHttpUtils utils, int statusCode, HttpURLConnection http) throws IOException {
@@ -76,13 +80,30 @@ public class JdkHttpResponse implements HttpResponse {
             String encoding = http.getHeaderField("Content-Encoding");
 
             if (Utils.isNotEmpty(encoding)) {
-                if ("gzip".equalsIgnoreCase(encoding)) {
-                    if (inputStream instanceof GZIPInputStream == false) {
-                        inputStream = new GZIPInputStream(inputStream);
+                // 用 BufferedInputStream 包装以便 GZIP/deflate 失败时可 reset 回退
+                if (!(inputStream instanceof BufferedInputStream)) {
+                    inputStream = new BufferedInputStream(inputStream, 8192);
+                }
+                inputStream.mark(8192);
+
+                try {
+                    if ("gzip".equalsIgnoreCase(encoding)) {
+                        if (inputStream instanceof GZIPInputStream == false) {
+                            inputStream = new GZIPInputStream(inputStream);
+                        }
+                    } else if ("deflate".equalsIgnoreCase(encoding)) {
+                        if (inputStream instanceof InflaterInputStream == false) {
+                            inputStream = new InflaterInputStream(inputStream, new Inflater(true));
+                        }
                     }
-                } else if ("deflate".equalsIgnoreCase(encoding)) {
-                    if (inputStream instanceof InflaterInputStream == false) {
-                        inputStream = new InflaterInputStream(inputStream, new Inflater(true));
+                } catch (IOException e) {
+                    // Content-Encoding 标注了压缩但实际 body 未压缩，
+                    // reset 到标记位置，使用原始未解压流
+                    try {
+                        inputStream.reset();
+                    } catch (IOException ignored) {
+                        // reset 失败说明流已损坏，使用空流兜底
+                        inputStream = new ByteArrayInputStream(new byte[0]);
                     }
                 }
             }
@@ -98,6 +119,10 @@ public class JdkHttpResponse implements HttpResponse {
             List<String> kvAry = headers("Set-Cookie");
             for (String kvStr : kvAry) {
                 int eqIdx = kvStr.indexOf("=");
+                // 防御：如果 Set-Cookie 值中不含 '='，跳过该 cookie 避免异常
+                if (eqIdx < 0) {
+                    continue;
+                }
                 int smIdx = kvStr.indexOf(";", eqIdx);
 
                 String key = kvStr.substring(0, eqIdx);
@@ -155,7 +180,7 @@ public class JdkHttpResponse implements HttpResponse {
     }
 
 
-    private Charset _contentCharset;
+    private volatile Charset _contentCharset;
     @Override
     public Charset contentCharset() {
         if (_contentCharset == null) {
@@ -174,7 +199,12 @@ public class JdkHttpResponse implements HttpResponse {
                 if (charset.indexOf(';') > 0) {
                     charset = charset.substring(0, charset.indexOf(';'));
                 }
-                return Charset.forName(charset.trim());
+                try {
+                    return Charset.forName(charset.trim());
+                } catch (Exception e) {
+                    // 非法或未知的 charset 名称，返回 null 让调用方回退到默认字符集
+                    return null;
+                }
             }
         }
 
@@ -213,15 +243,17 @@ public class JdkHttpResponse implements HttpResponse {
     @Override
     public String bodyAsString() throws IOException {
         try {
-            if (Utils.isEmpty(http.getContentEncoding())) {
-                if (utils.charset() == null) {
-                    return IoUtil.transferToString(body(), Solon.encoding());
+            // 优先使用 Content-Type 中的 charset，其次使用客户端配置的 charset，最后使用系统默认编码
+            // 注意：Content-Encoding（gzip/deflate）已在构造器中解压，此处不应作为字符集使用
+            Charset charset = contentCharset();
+            if (charset == null) {
+                if (utils.charset() != null) {
+                    charset = utils.charset();
                 } else {
-                    return IoUtil.transferToString(body(), utils.charset().name());
+                    charset = Charset.forName(Solon.encoding());
                 }
-            } else {
-                return IoUtil.transferToString(body(), http.getContentEncoding());
             }
+            return IoUtil.transferToString(body(), charset.name());
         } finally {
             body().close();
         }
@@ -243,7 +275,7 @@ public class JdkHttpResponse implements HttpResponse {
         return new HttpResponseException(this, http.getRequestMethod(), http.getURL());
     }
 
-    private Map<String, List<String>> headerMap;
+    private volatile Map<String, List<String>> headerMap;
     @Override
     public Map<String, List<String>> headerMap() {
         if (headerMap == null) {
@@ -259,5 +291,36 @@ public class JdkHttpResponse implements HttpResponse {
     @Override
     public void close() throws IOException {
         body().close();
+    }
+
+    @Override
+    public void abort() {
+        if (aborted.compareAndSet(false, true) == false) {
+            return;
+        }
+
+        // HttpURLConnection 没有可以打断阻塞读取的公开方法：disconnect 内部会先关闭输入流，
+        // 而输入流 close 与 read 是同一把锁。这里异步断开，保证取消方不被阻塞；
+        // 连接会在下一段数据到达或读超时后关闭。需要立即断开请使用 OkHttp 实现。
+        // 断开线程可能一直等到读超时，所以用专用线程，不占用全局 RunUtil 线程池
+        AbortExecutorHolder.EXECUTOR.execute(() -> {
+            try {
+                http.disconnect();
+            } catch (Throwable ignored) {
+                //ignore
+            }
+        });
+    }
+
+    private final AtomicBoolean aborted = new AtomicBoolean(false);
+
+    /**
+     * 中止专用线程池（daemon，按需扩展，空闲 60 秒回收；懒加载）
+     */
+    private static class AbortExecutorHolder {
+        static final ExecutorService EXECUTOR = new ThreadPoolExecutor(0, Integer.MAX_VALUE,
+                60, TimeUnit.SECONDS,
+                new SynchronousQueue<>(),
+                new NamedThreadFactory("http-abort-").daemon(true));
     }
 }

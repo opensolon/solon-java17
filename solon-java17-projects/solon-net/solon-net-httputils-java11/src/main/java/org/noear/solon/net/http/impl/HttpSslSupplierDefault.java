@@ -20,10 +20,7 @@ import org.noear.solon.net.http.ssl.SslAnyHostnameVerifier;
 import org.noear.solon.net.http.ssl.SslAnyTrustManager;
 import org.noear.solon.net.http.ssl.SslContextBuilder;
 
-import javax.net.ssl.HostnameVerifier;
-import javax.net.ssl.SSLContext;
-import javax.net.ssl.SSLSocketFactory;
-import javax.net.ssl.X509TrustManager;
+import javax.net.ssl.*;
 
 /**
  * SSL 客户端
@@ -53,7 +50,7 @@ public class HttpSslSupplierDefault implements HttpSslSupplier {
     /**
      * 获取任意信任ssl上下文
      */
-    private SSLContext anySslContext;
+    private volatile SSLContext anySslContext;
 
     protected SSLContext getAnySslContext() {
         if (anySslContext == null) {

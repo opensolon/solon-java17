@@ -16,10 +16,8 @@
 package org.noear.solon.net.http.impl.jdk;
 
 import org.noear.solon.Utils;
-import org.noear.solon.core.util.ClassUtil;
-import org.noear.solon.core.util.IoUtil;
-import org.noear.solon.core.util.KeyValues;
-import org.noear.solon.core.util.MultiMap;
+import org.noear.solon.core.util.*;
+import org.noear.solon.net.http.HttpConfiguration;
 import org.noear.solon.net.http.HttpException;
 import org.noear.solon.net.http.HttpResponse;
 import org.noear.solon.net.http.HttpUtils;
@@ -32,21 +30,22 @@ import javax.net.ssl.HttpsURLConnection;
 import java.io.*;
 import java.lang.reflect.Field;
 import java.lang.reflect.Modifier;
-import java.net.HttpURLConnection;
-import java.net.URL;
-import java.net.URLDecoder;
+import java.net.*;
 import java.nio.charset.Charset;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.RejectedExecutionException;
 
 /**
  * Http 工具 JDK HttpURLConnection 实现
+ * <p>连接复用依赖 JVM keep-alive（默认 close 不 disconnect）</p>
  *
  * @author noear
  * @since 3.0
+ * @since 3.9 默认 keep-alive 友好关闭；异步线程池可配置上限
  */
 public class JdkHttpUtils extends AbstractHttpUtils implements HttpUtils {
     static final Set<String> METHODS_NOBODY;
@@ -58,7 +57,10 @@ public class JdkHttpUtils extends AbstractHttpUtils implements HttpUtils {
         METHODS_NOBODY.add("OPTIONS");
     }
 
-    protected static final JdkHttpDispatcherLoader dispatcherLoader = new JdkHttpDispatcherLoader(); //这是连接池定义
+    /** 异步请求调度线程池（非连接池；连接复用依赖 JVM keep-alive） */
+    protected static final JdkHttpDispatcherLoader dispatcherLoader = new JdkHttpDispatcherLoader();
+
+    private int redirectCount;
 
     public JdkHttpUtils(String url) {
         super(url);
@@ -140,16 +142,39 @@ public class JdkHttpUtils extends AbstractHttpUtils implements HttpUtils {
         _client.setDoInput(true);
 
         if (future == null) {
-            return request(_client, method);
+            return request(_client, method, null);
         } else {
-            dispatcherLoader.getDispatcher().submit(() -> {
-                try {
-                    HttpResponse resp = request(_client, method);
-                    future.complete(resp);
-                } catch (IOException | RuntimeException e) {
-                    future.completeExceptionally(e);
+            // 调用方取消 future 时，断开当前连接（使阻塞中的连接/读取尽快退出）
+            future.whenComplete((r, e) -> {
+                if (future.isCancelled()) {
+                    _client.disconnect();
                 }
             });
+
+            try {
+                dispatcherLoader.getDispatcher().execute(() -> {
+                    if (future.isDone()) {
+                        //已取消（或已完成），不再发起请求
+                        return;
+                    }
+
+                    try {
+                        HttpResponse resp = request(_client, method, future);
+                        if (resp != null && future.complete(resp) == false) {
+                            // future 已被取消（或已完成），没人会再关闭这个响应：在此关闭以归还连接
+                            try {
+                                resp.close();
+                            } catch (Throwable ignored) {
+                                //ignore
+                            }
+                        }
+                    } catch (Throwable e) {
+                        future.completeExceptionally(e);
+                    }
+                });
+            } catch (RejectedExecutionException e) {
+                future.completeExceptionally(e);
+            }
 
             return null;
         }
@@ -169,7 +194,7 @@ public class JdkHttpUtils extends AbstractHttpUtils implements HttpUtils {
             tmp.setHostnameVerifier(_sslSupplier.getHostnameVerifier());
         }
 
-        _builder.setInstanceFollowRedirects(true);
+        _builder.setInstanceFollowRedirects(false);
 
         if (_timeout != null) {
             //调整 timeout
@@ -193,7 +218,7 @@ public class JdkHttpUtils extends AbstractHttpUtils implements HttpUtils {
         }
     }
 
-    protected HttpResponse request(HttpURLConnection _builder, String method) throws IOException {
+    protected HttpResponse request(HttpURLConnection _builder, String method, CompletableFuture<HttpResponse> future) throws IOException {
         try {
             if (METHODS_NOBODY.contains(method) == false) {
                 if (_bodyRaw != null) {
@@ -222,18 +247,26 @@ public class JdkHttpUtils extends AbstractHttpUtils implements HttpUtils {
                 }
             }
 
-            return getResponse(_builder, method);
+            return getResponse(_builder, method, future);
         } catch (IOException | RuntimeException e) {
             _builder.disconnect();
             throw e;
         }
     }
 
-    protected HttpResponse getResponse(HttpURLConnection _builder, String method) throws IOException {
+    protected HttpResponse getResponse(HttpURLConnection _builder, String method, CompletableFuture<HttpResponse> future) throws IOException {
         int statusCode = _builder.getResponseCode();
 
         if (isRedirected(statusCode)) {
+            if (++redirectCount > HttpConfiguration.getMaxRedirects()) {
+                _builder.disconnect();
+                throw new IOException("Too many redirects: " + redirectCount + ", url: " + _url);
+            }
+
             String location = _builder.getHeaderField("Location");
+            // 重定向响应不再使用，断开当前连接
+            _builder.disconnect();
+
             if (Utils.isEmpty(location)) {
                 //如果没有，则异常
                 throw new IOException("Redirect location header unfound, original url: " + _url);
@@ -241,7 +274,16 @@ public class JdkHttpUtils extends AbstractHttpUtils implements HttpUtils {
 
             _url = getLocationUrl(_url, location);
 
-            return execDo(method, null);
+            String newMethod = method;
+            if (statusCode == 303 || ((statusCode == 301 || statusCode == 302) && "POST".equals(method))) {
+                newMethod = "GET";
+                _bodyRaw = null;
+                _multipart = false;
+                _params = null;
+                _files = null;
+            }
+
+            return execDo(newMethod, future);
         } else {
 
             return new JdkHttpResponse(this, statusCode, _builder);
@@ -328,19 +370,23 @@ public class JdkHttpUtils extends AbstractHttpUtils implements HttpUtils {
         void write(HttpURLConnection http, MultiMap<String> paramMap) throws IOException {
             http.setRequestProperty("Content-Type", contentType);
 
-            try (OutputStream out = http.getOutputStream()) {
-                StringBuilder builder = new StringBuilder(128);
-                for (KeyValues<String> kv : paramMap) {
-                    // urlEncode : if charset is empty not do Encode
-                    for (Object val : kv.getValues()) {
-                        builder.append(HttpUtils.urlEncode(kv.getKey(), charset.name()));
-                        builder.append("=");
-                        builder.append(HttpUtils.urlEncode(String.valueOf(val), charset.name()));
-                        builder.append("&");
+                try (OutputStream out = http.getOutputStream()) {
+                    StringBuilder builder = new StringBuilder(128);
+                    for (KeyValues<String> kv : paramMap) {
+                        // urlEncode : if charset is empty not do Encode
+                        for (Object val : kv.getValues()) {
+                            builder.append(HttpUtils.urlEncode(kv.getKey(), charset.name()));
+                            builder.append("=");
+                            builder.append(HttpUtils.urlEncode(String.valueOf(val), charset.name()));
+                            builder.append("&");
+                        }
                     }
-                }
 
-                String data = builder.delete(builder.length() - 1, builder.length()).toString();
+                    if (builder.length() > 0) {
+                        builder.delete(builder.length() - 1, builder.length());
+                    }
+                
+                    String data = builder.toString();
 
                 out.write(data.getBytes(charset));
                 out.flush();
@@ -357,7 +403,13 @@ public class JdkHttpUtils extends AbstractHttpUtils implements HttpUtils {
         String query = queryOf > 0 ? url.substring(queryOf) : "";
 
         if (hostAndPath.length() > 0) {
-            String hostAndPath0 = URLDecoder.decode(hostAndPath, charset.name());
+            String hostAndPath0;
+            try {
+                hostAndPath0 = URLDecoder.decode(hostAndPath, charset.name());
+            } catch (IllegalArgumentException e) {
+                // URL 中包含非法的 %（未编码），不进行解码和重新编码
+                hostAndPath0 = hostAndPath;
+            }
 
             if (hostAndPath.equals(hostAndPath0)) {
                 hostAndPath = HttpUtils.urlEncode(hostAndPath, charset.name());
@@ -366,7 +418,12 @@ public class JdkHttpUtils extends AbstractHttpUtils implements HttpUtils {
         }
 
         if (query.length() > 0) {
-            String query0 = URLDecoder.decode(query, charset.name());
+            String query0;
+            try {
+                query0 = URLDecoder.decode(query, charset.name());
+            } catch (IllegalArgumentException e) {
+                query0 = query;
+            }
             if (query.equals(query0)) {
                 query = HttpUtils.urlEncode(query, charset.name());
                 query = query.replace("%3F", "?")

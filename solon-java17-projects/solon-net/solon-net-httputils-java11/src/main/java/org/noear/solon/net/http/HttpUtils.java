@@ -23,8 +23,6 @@ import org.noear.solon.core.util.KeyValues;
 import org.noear.solon.core.util.MimeType;
 import org.noear.solon.lang.Preview;
 import org.noear.solon.net.http.textstream.ServerSentEvent;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import reactor.core.publisher.Flux;
 
 import java.io.File;
@@ -47,7 +45,7 @@ import java.util.function.Consumer;
  * */
 @Preview("3.0")
 public interface HttpUtils {
-    static final Logger log = LoggerFactory.getLogger(HttpUtils.class);
+
 
     /**
      * 创建
@@ -115,14 +113,22 @@ public interface HttpUtils {
      * 超时配置
      */
     default HttpUtils timeout(int timeoutSeconds) {
-        return timeout(HttpTimeout.of(timeoutSeconds));
+        // 修复：超时 <=0 时不覆盖默认超时，避免被解释为无限超时导致调用永久挂起
+        if (timeoutSeconds > 0) {
+            return timeout(HttpTimeout.of(timeoutSeconds));
+        }
+        return this;
     }
 
     /**
      * 超时配置
      */
     default HttpUtils timeout(int connectTimeoutSeconds, int writeTimeoutSeconds, int readTimeoutSeconds) {
-        return timeout(HttpTimeout.of(connectTimeoutSeconds, writeTimeoutSeconds, readTimeoutSeconds));
+        // 修复：超时均 <=0 时不覆盖默认超时，避免被解释为无限超时导致调用永久挂起
+        if (connectTimeoutSeconds > 0 || writeTimeoutSeconds > 0 || readTimeoutSeconds > 0) {
+            return timeout(HttpTimeout.of(connectTimeoutSeconds, writeTimeoutSeconds, readTimeoutSeconds));
+        }
+        return this;
     }
 
     /**
@@ -137,6 +143,8 @@ public interface HttpUtils {
 
     /**
      * 用户代理配置
+     * <p>不设置时使用默认值：{@code solon-http/<version>}，
+     * 可通过 {@code HttpConfiguration.setUserAgent()} 全局修改或置 null 禁用</p>
      */
     HttpUtils userAgent(String ua);
 

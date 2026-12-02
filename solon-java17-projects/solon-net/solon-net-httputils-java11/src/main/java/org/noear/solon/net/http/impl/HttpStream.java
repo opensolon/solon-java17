@@ -17,6 +17,7 @@ package org.noear.solon.net.http.impl;
 
 import org.noear.solon.Utils;
 
+import java.io.ByteArrayInputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
@@ -43,8 +44,18 @@ public class HttpStream {
     }
 
     public InputStream getContent() throws IOException {
-        if (content == null) {
-            content = new FileInputStream(file);
+        if (file != null) {
+            return new FileInputStream(file);
+        }
+
+        if (content instanceof ByteArrayInputStream) {
+            content.reset();
+            return content;
+        }
+
+        if (content != null && content.markSupported()) {
+            content.reset();
+            return content;
         }
 
         return content;
@@ -53,9 +64,18 @@ public class HttpStream {
     public long getContentLength() throws IOException {
         if (file != null) {
             return file.length();
-        } else {
-            return content.available();
+        } else if (content != null) {
+            // available() 仅对 ByteArrayInputStream 等已知长度的流可靠
+            // 对 BufferedInputStream 等包装流可能仅返回缓冲区剩余字节数而非完整长度
+            if (content instanceof ByteArrayInputStream) {
+                int avail = content.available();
+                if (avail > 0) {
+                    return avail;
+                }
+            }
         }
+        // 未知长度，返回 -1 让底层使用 chunked encoding
+        return -1;
     }
 
     public String getContentType() {
